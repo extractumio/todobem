@@ -56,3 +56,6 @@ coverage.*
 /docs/*.jsonl
 /docs/*.txt
 /docs/*.log
+
+# Local analysis reports and saved artifacts (never committed)
+/analysis/
