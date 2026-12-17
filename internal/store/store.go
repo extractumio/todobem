@@ -33,7 +33,7 @@ import (
 // 11: Codex exec envelopes recover their commands from array literals (else `exec-script`), the
 // web `run` tool and `mcp__*` connectors are mapped, the exec cell wait extends its op; Claude
 // Code's Artifact and ReportFindings tools are mapped.
-const cacheVersion = 11
+const cacheVersion = 12
 
 // maxDecodedJSON bounds every derived cache object after decompression. The wire already caps
 // compressed model responses; this second bound prevents a small gzip bomb from exhausting the

@@ -29,6 +29,25 @@ const classRank = c => (isCheck(c) ? 1 : isInfo(c) ? 2 : 0);
 const retries = n => `${n} ${n === 1 ? 'retry' : 'retries'}`;
 
 const INSIGHT_TEXT = {
+  usage: {
+    title: 'Token trends',
+    replay: 'Recorded replay',
+    unmarked: 'No replay marker',
+    historyHead: ['Child history', 'Agents', 'Starts measured', 'Mean input', 'Mean cached', 'Mean excluding cache reads'],
+    note: 'sessions with usage, ordered by start. Totals include cached input and all agents. The heading compares the newest and oldest equal halves, excluding an odd middle session. Each row compares with the previous session. Time covers main thread turns. Model groups use the main thread’s model sequence. Differences can reflect task mix. Changes and push commands count recorded operations.',
+    session: 'session',
+    sessions: 'sessions',
+    total: 'tokens',
+    average: 'per session',
+    agents: 'sub-agents',
+    agent: 'sub-agent',
+    uncached: 'mean first input excluding cache reads',
+    start: 'mean first input, including cache',
+    models: 'Compare main thread models and sub-agent roles',
+    sessionsHead: ['Session', 'CLI', 'Main model', 'Tokens', 'Change', 'Excl. cache reads', 'Time', 'Agents', 'Mean first input', 'Main first input', 'Main catalog B', 'Skill calls', 'Other CLI', 'Changes', 'Pushes'],
+    modelsHead: ['Main model', 'Sessions', 'Mean tokens', 'Mean time', 'Mean first input', 'With changes', 'Tested after change', 'Pushes'],
+    rolesHead: ['Role and model', 'Agents', 'Starts measured', 'Mean first input', 'Mean cached at start', 'Mean tokens', 'Mean turn time per agent', 'Total and cached by agent'],
+  },
   page: {
     eyebrow: 'Agent insights on this machine',
     title: 'Insights',
@@ -52,6 +71,7 @@ const INSIGHT_TEXT = {
     sessions: n => plural(n, 'closed session'),
     generated: 'generated',
     stale: 'The sessions on disk changed since this report.',
+    remotePending: n => `${plural(n, 'remote session')} awaiting a report.`,
     pending: n => `${plural(n, 'session')} not analyzed yet.`,
     analyzing: (done, total) => `Analyzing ${done} of ${total} sessions…`,
     analyzed: (done, errors) => errors ? `Analyzed ${done} sessions, ${errors} could not be read.` : `Analyzed ${done} sessions.`,
@@ -79,6 +99,10 @@ const INSIGHT_TEXT = {
   },
   states: {
     loading: 'Building the report…',
+    awaiting: 'Token trends and findings will appear after analysis.',
+    ready: 'Choose Analyze above to process local sessions. Remote sessions update on their own.',
+    remoteOnly: 'Waiting for remote reports. Check connection and version in Settings → Servers.',
+    working: 'Analysis is running. This report will refresh when it finishes.',
     empty: (from, to) => `No closed sessions between ${from} and ${to} in this project. Change the period or the project.`,
     emptyAll: 'No closed sessions in this period. Change the period.',
     few: n => `Only ${plural(n, 'closed session')} in this period. Findings across sessions need 3 or more. The report shows what each session has.`,
@@ -591,6 +615,7 @@ function applyInsightsLink(hash) {
 // periodLabel names the period a report was built for (the server's resolved dates).
 function periodLabel(period, rep) {
   if (!period) return '';
+  if (period.kind === 'all') return FILTER_TEXT.periods.all;
   if (period.kind === 'session') {
     const src = rep && rep.sources && rep.sources[0];
     const s = state.sessions.find(x => x.id === period.session);
@@ -623,6 +648,7 @@ async function loadInsights() {
     const rep = await api('/api/insights/report?' + insightsQuery(ins.params));
     if (!owns()) return;
     ins.report = rep;
+    ins.scan = rep.scan || null;
     ins.loading = false;
     ins.openGroups = new Set((rep.groups || []).filter(g => g.cards && g.cards.length).map(g => g.id));
     if ((rep.no_data || []).length) ins.openGroups.add('not_measured');
@@ -665,6 +691,16 @@ async function insightsPoll() {
     } else {
       const probe = await api('/api/insights/report?' + insightsQuery(ins.params) + '&probe=1');
       if (request !== ins.request || state.page !== 'insights') return;
+      if (probe.scan?.running) {
+        ins.scan = probe.scan;
+        renderInsights();
+        scheduleInsightsPolls();
+        return;
+      }
+      if (!ins.report.scope.sessions && probe.pending < ins.report.scope.pending?.length) {
+        loadInsights();
+        return;
+      }
       ins.stale = probe.sources_hash !== ins.report.sources_hash || probe.pending !== (ins.report.scope.pending || []).length;
       renderReportBar();
     }
@@ -681,7 +717,9 @@ async function startInsightsScan() {
     const payload = r.payload || {};
     if (!r.ok && r.status !== 409) throw new Error(String(r.status));
     ins.scan = payload.scan || { running: true, done: 0, total: payload.queued || 0 };
-    renderReportBar();
+    if (!ins.scan.running) return loadInsights();
+    if (ins.report?.scope.sessions) renderReportBar();
+    else renderInsights();
     scheduleInsightsPolls();
   } catch (e) {
     toast(INSIGHT_TEXT.states.error + ' ' + e.message);
@@ -696,7 +734,8 @@ async function cancelInsightsScan() {
   } catch (e) {
     ins.scan = null;
   }
-  renderReportBar();
+  if (!ins.scan?.running) return loadInsights();
+  renderInsights();
   scheduleInsightsPolls();
 }
 
@@ -831,15 +870,23 @@ function reportBarHTML() {
   return `<section class="report-bar" aria-label="Report period, project and sources">${controls}<div class="bar-actions">${axis}${regen}</div><div class="report-status">${reportStatusHTML(ins)}</div></section>`;
 }
 
+function pendingLocal(rep) {
+  return (rep.scope.pending || []).filter(s => !s.id.includes('@')).length;
+}
+
 function reportStatusHTML(ins) {
   const T = INSIGHT_TEXT;
   const rep = ins.report;
   if (!rep) return `<span class="chip">${esc(T.states.loading)}</span>`;
   const parts = [];
-  parts.push(`<span class="chip report-chip" id="reportChip">${esc(T.report.reportFor)} <b>${esc(periodLabel(rep.params.period, rep))}</b> · ${esc(T.report.sessions(rep.scope.sessions))} · ${esc(T.report.generated)} ${stamp(rep.generated_at)}</span>`);
+  const count = rep.scope.sessions;
+  const waiting = rep.scope.pending?.length || 0;
+  const coverage = waiting ? T.report.basedOn(count, count + waiting) : T.report.sessions(count);
+  parts.push(`<span class="chip report-chip" id="reportChip">${esc(T.report.reportFor)} <b>${esc(periodLabel(rep.params.period, rep))}</b> · ${esc(coverage)} · ${esc(T.report.generated)} ${stamp(rep.generated_at)}</span>`);
   if (ins.stale) parts.push(`<span class="chip stale">${esc(T.report.stale)}</span>`);
   const scan = ins.scan;
-  const pending = (rep.scope.pending || []).length;
+  const pending = pendingLocal(rep);
+  if (waiting > pending) parts.push(`<span class="chip pending">${esc(T.report.remotePending(waiting - pending))}</span>`);
   if (scan && scan.running) {
     const pct = scan.total ? Math.round(scan.done / scan.total * 100) : 0;
     parts.push(`<span class="chip pending">${esc(T.report.analyzing(scan.done, scan.total))}</span><div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div><button class="btn small ghost" data-action="ins-cancel">${esc(T.controls.cancel)}</button>`);
@@ -854,6 +901,10 @@ function reportBodyHTML(ins) {
   const T = INSIGHT_TEXT;
   const rep = ins.report;
   const p = rep.params;
+  if (!rep.scope.sessions && rep.scope.pending?.length) {
+    const next = ins.scan?.running ? T.states.working : pendingLocal(rep) ? T.states.ready : T.states.remoteOnly;
+    return `<div class="empty"><h3>${esc(T.states.awaiting)}</h3><p>${esc(next)}</p></div>`;
+  }
   if (rep.fallback === 'no_sessions') {
     const msg = p.cwd ? T.states.empty(dayLabel(p.period.from), dayLabel(p.period.to)) : T.states.emptyAll;
     return `<div class="empty"><h3>${esc(msg)}</h3>${projectsHint(ins)}</div>`;
@@ -897,7 +948,7 @@ function reportBodyHTML(ins) {
     const gauge = ranked.length ? Math.round(groupValue(g) / maxGroup * 100) : 0;
     return `<section class="insight-group ${open ? 'open' : ''}" id="group-${esc(g.id)}" style="${toneStyle(g.id)}"><button class="group-head" data-action="ins-group" data-ins-group="${esc(g.id)}" aria-expanded="${!!open}" ${has ? '' : 'disabled'}><span class="mono-index"><i class="tone-mark" aria-hidden="true"></i>G${pad2(gi + 1)}</span><span><h2>${esc(def.name)}</h2><div class="question">${esc(def.question)}</div></span><span class="exposure"><b class="num">${ranked.length ? esc(value) : '—'}</b><span>${plural(cards.length, 'card')}</span></span><span class="chev">${icon('right', true)}</span><span class="gauge" aria-hidden="true"><i style="width:${gauge}%"></i></span></button>${body}</section>`;
   }).join('')}</div>`;
-  return strip + few + topHTML + groupsHTML;
+  return strip + few + trendHTML(rep.trends) + topHTML + groupsHTML;
 }
 
 function projectsHint(ins) {

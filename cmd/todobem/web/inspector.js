@@ -110,18 +110,25 @@ async function inspectLane(id) {
   const request = ++inspectorRequest;
   const { t0, t1 } = laneSpan(l);
   const active = sum((l.active || []).map(iv => iv.e - iv.s));
-  const parent = l.parent ? m.laneById.get(l.parent) : null;
+  const spawn = m.agentMarks.get(l.id)?.find(k => k.kind === 'agent_started');
+  const parent = m.laneById.get(spawn?.lane || l.parent);
   const last = l.turns[l.turns.length - 1];
   const prompt = lanePrompt(l);
   const final = laneFinal(l);
   const name = l.depth === 0 ? MAIN_THREAD : l.path.split('/').pop();
   const facts = [
     ['Nickname', l.nickname || '—'],
+    ['Role', l.role || '—'],
+    ...(spawn?.spawn_model ? [['Launch model', [spawn.spawn_model, spawn.spawn_effort].filter(Boolean).join(' · ')]] : []),
+    ...(typeof l.built_in === 'boolean' ? [['Built in', l.built_in ? 'Yes' : 'No']] : []),
+    ...(typeof l.launched_with_defaults === 'boolean' ? [['Launched with defaults', l.launched_with_defaults ? 'Yes' : 'No']] : []),
     ['Model', l.model ? l.model + (laneEffort(l) ? ' · effort ' + laneEffort(l) : '') : '—'],
-    [l.depth ? 'Spawned' : 'Started', stampS(t0)],
+    [l.depth ? (spawn ? 'Spawned' : 'First observed') : 'Started', stampS(t0)],
     [l.live ? 'Observed until' : 'Ended', stampS(t1)],
     [l.depth ? 'Active (own turns)' : 'Elapsed', fmt(l.depth ? active : t1 - t0, true)],
     ['Turns · ops', `${l.turns.length} · ${l.ops.length}`],
+    ['First input', l.calls?.[0]?.input ? fmtTok(l.calls[0].input) : '—'],
+    ['First cached', l.calls?.[0]?.input ? fmtTok(l.calls[0].cached) : '—'],
     ['Tokens', l.tokens ? fmtTok(l.tokens.total) : '—'],
     ['Parent', parent ? parent.path : '—'],
     ['Status', l.live ? 'live' : last ? 'last turn ' + last.status : 'no turns'],

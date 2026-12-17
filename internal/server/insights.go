@@ -25,6 +25,7 @@ type insightsSvc struct {
 
 	mu      sync.Mutex
 	facts   map[string]factsEntry
+	openFP  map[string]store.Fingerprint // live status survives eviction of detailed facts
 	parseFP map[string]store.Fingerprint // fingerprint taken before a scan parse, keyed by id
 }
 
@@ -34,7 +35,7 @@ type factsEntry struct {
 }
 
 func newInsights(s *Server) *insightsSvc {
-	svc := &insightsSvc{srv: s, facts: map[string]factsEntry{}, parseFP: map[string]store.Fingerprint{}}
+	svc := &insightsSvc{srv: s, facts: map[string]factsEntry{}, openFP: map[string]store.Fingerprint{}, parseFP: map[string]store.Fingerprint{}}
 	svc.scanner = insights.NewScanner(scanLoader{svc}, 2, svc.storeFacts)
 	return svc
 }
@@ -77,7 +78,10 @@ func (svc *insightsSvc) storeFacts(id string, f insights.Facts) {
 		fp = svc.srv.fingerprint(id)
 	}
 	svc.remember(id, f, fp)
-	if !f.Live {
+	if f.Live {
+		// The last turn is open until the files change. Its totals age, its status does not.
+		_ = svc.srv.cache.SaveSidecar("open", id, insights.FactsVersion, fp, true)
+	} else {
 		_ = svc.srv.cache.SaveSidecar("facts", id, insights.FactsVersion, fp, f)
 	}
 }
@@ -86,6 +90,11 @@ func (svc *insightsSvc) remember(id string, f insights.Facts, fp store.Fingerpri
 	svc.mu.Lock()
 	if len(svc.facts) >= 2000 {
 		svc.facts = map[string]factsEntry{}
+	}
+	if f.Live {
+		svc.openFP[id] = fp
+	} else {
+		delete(svc.openFP, id)
 	}
 	svc.facts[id] = factsEntry{f, fp}
 	svc.mu.Unlock()
@@ -153,6 +162,14 @@ func paramsFrom(r *http.Request, now int64) insights.Params {
 	return p
 }
 
+// openAtScan only excludes an unchanged session from closed-period reports.
+// Never supply this bit in place of measured facts for a single session.
+func (svc *insightsSvc) openAtScan(id string) bool {
+	var open bool
+	fp, ok := svc.srv.cache.LoadSidecar("open", id, insights.FactsVersion, &open)
+	return ok && open && fp.Equal(svc.srv.fingerprint(id))
+}
+
 // selection is the sessions of a report: those with facts, and those still to parse.
 type selection struct {
 	inputs  []insights.Input
@@ -172,13 +189,17 @@ func (svc *insightsSvc) selectSessions(p insights.Params) selection {
 			continue
 		}
 		if !p.InPeriod(sum.ID, sum.Updated, sum.Live) {
-			if sum.Live && p.Period.Kind != "session" && sum.CWD == p.CWD && sum.Updated >= p.Period.From && sum.Updated <= p.Period.To {
+			if sum.Live && p.Period.Kind != "session" && sum.Updated >= p.Period.From && sum.Updated <= p.Period.To {
 				sel.live++
 			}
 			continue
 		}
 		f, ok := svc.factsFor(sum.ID)
 		if !ok {
+			if !p.IncludeLive && p.Period.Kind != "session" && !s.remote(sum.ID) && svc.openAtScan(sum.ID) {
+				sel.live++
+				continue
+			}
 			sel.pending = append(sel.pending, insights.Source{ID: sum.ID, Title: sum.Title, Ended: sum.Updated, Live: sum.Live})
 			continue
 		}
@@ -244,6 +265,9 @@ func (svc *insightsSvc) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep := insights.Build(p, sel.inputs, now)
+	if scan := svc.scanner.Progress(); scan.Running {
+		rep.Scan = &scan
+	}
 	rep.Scope.Pending = sel.pending
 	if rep.Scope.Pending == nil {
 		rep.Scope.Pending = []insights.Source{}

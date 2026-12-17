@@ -89,6 +89,7 @@ func (p *laneParser) onCall(b block, ts int64, src *model.Src) {
 		op := p.newOp(b.ID, turn, classify.Code, "read", ts, ts, src)
 		op.Title = "read " + filepath.Base(in.FilePath)
 		op.Detail = "read " + in.FilePath
+		op.NoteRead(in.FilePath)
 		if in.Offset > 0 || in.Limit > 0 {
 			op.Detail += " (offset " + strconv.FormatInt(in.Offset, 10) + ", limit " + strconv.FormatInt(in.Limit, 10) + ")"
 		}
@@ -126,6 +127,7 @@ func (p *laneParser) onCall(b block, ts int64, src *model.Src) {
 		pc.op = op
 		p.addMarker(ts, "agent_started", turn, who, "", src)
 		pc.marker = len(p.lane.Markers) - 1
+		p.lane.Markers[pc.marker].SpawnCall = b.ID
 	case "AskUserQuestion":
 		var qs []string
 		for _, q := range in.Questions {
@@ -269,6 +271,7 @@ func (p *laneParser) commandOp(id, turn, cmd string, ts int64, src *model.Src) *
 	op := p.newOp(id, turn, res.Phase, res.Kind, ts, ts, src)
 	op.Title = res.Title
 	op.Detail = source.Clip(cmd, 2000)
+	op.NoteCommand(cmd, "codex")
 	if res.Identity != "" {
 		op.Identity = p.meta.CWD + "\n" + res.Identity
 	}

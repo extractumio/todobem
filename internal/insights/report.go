@@ -83,6 +83,8 @@ type Input struct {
 }
 
 type Report struct {
+	Scan        *Progress   `json:"scan,omitempty"`
+	Trends      []Trend     `json:"trends,omitempty"`
 	GeneratedAt int64       `json:"generated_at"`
 	Params      Params      `json:"params"`
 	Scope       Scope       `json:"scope"`
@@ -208,6 +210,7 @@ func Build(params Params, inputs []Input, now int64) Report {
 	titles := map[string]string{}
 	for _, in := range inputs {
 		f := &in.Facts
+		r.Trends = append(r.Trends, trend(f))
 		r.Sources = append(r.Sources, Source{ID: f.ID, Fingerprint: in.Fingerprint, Title: f.Title, Ended: f.Ended, Live: f.Live})
 		titles[f.ID] = f.Title
 		r.Scope.Sessions++

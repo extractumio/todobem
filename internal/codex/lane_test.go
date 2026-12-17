@@ -677,3 +677,36 @@ func TestRequestUserInputHoldsWaitUserOp(t *testing.T) {
 		}
 	})
 }
+
+func TestResponseMirrorsAndCatalog(t *testing.T) {
+	p := testParser(t, "child", "root")
+	event := func(ts int64, k string, fields map[string]any) []byte {
+		return rolloutLine(t, ts, "event_msg", k, fields)
+	}
+	record := func(id string, n int) []byte {
+		return rolloutLine(t, 1220, "token_usage_record", "", map[string]any{"turn_id": "t", "response_id": id, "model": "m", "usage": map[string]int{"total_tokens": n, "input_tokens": n}})
+	}
+	count := func(n, total int) []byte {
+		return event(1230, "token_count", map[string]any{"info": map[string]any{"total_token_usage": map[string]int{"total_tokens": total}, "last_token_usage": map[string]int{"total_tokens": n, "input_tokens": n}}})
+	}
+	appendRollout(t, p, event(1100, "task_started", map[string]any{"turn_id": "t", "root_turn_id": "rt"}),
+		rolloutLine(t, 1150, "response_item", "message", map[string]any{"role": "developer", "content": textContent("<skills_instructions>\n- `r2` = `/skills/.system`\n- `r3` = `/plugins/cache`\n- demo: (file: r2/demo/SKILL.md)\n- extra: (file: r3/extra/SKILL.md)\n</skills_instructions>"), "internal_chat_message_metadata_passthrough": map[string]any{"content_item_kinds": []string{"host_skills.instructions"}}}),
+		record("a", 10), record("a", 10))
+	appendRollout(t, p, count(10, 10), count(11, 21), count(12, 33), record("b", 12), record("c", 13))
+	if len(p.lane.Calls) != 4 || p.lane.Tokens.Total != 46 || p.turn.RootTurn != "rt" || p.lane.Calls[2].Model != "m" {
+		t.Fatalf("calls %+v", p.lane.Calls)
+	}
+	if len(p.lane.Context) != 1 || strings.Join(p.lane.Context[0].Names, ",") != "demo (system),extra (plugin)" || p.turn.Skill != "" {
+		t.Fatal(p.lane.Context)
+	}
+}
+
+func TestHistoryBoundary(t *testing.T) {
+	p := testParser(t, "child", "root")
+	appendRollout(t, p, []byte(`{"timestamp":"2026-01-01T00:00:00Z","ordinal":0,"type":"session_meta","payload":{"subagent_history_start_ordinal":2}}`),
+		[]byte(`{"timestamp":"2026-01-01T00:00:01Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"old"}}`),
+		[]byte(`{"timestamp":"2026-01-01T00:00:10Z","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}`))
+	if !p.lane.Replayed || len(p.lane.Turns) != 1 || p.turn.ID != "new" {
+		t.Fatal(p.lane.Turns)
+	}
+}

@@ -17,16 +17,17 @@ type Src struct {
 }
 
 type Operation struct {
-	ID     string `json:"id"`
-	Lane   string `json:"lane"`
-	Turn   string `json:"turn"`
-	Phase  Phase  `json:"phase"`
-	Kind   string `json:"kind"`
-	Start  int64  `json:"start"`
-	End    int64  `json:"end"`
-	Open   bool   `json:"open,omitempty"`
-	Status string `json:"status"` // completed | failed | aborted | running | recorded
-	Exit   *int   `json:"exit,omitempty"`
+	Evidence []ContextEvent `json:"evidence,omitempty"`
+	ID       string         `json:"id"`
+	Lane     string         `json:"lane"`
+	Turn     string         `json:"turn"`
+	Phase    Phase          `json:"phase"`
+	Kind     string         `json:"kind"`
+	Start    int64          `json:"start"`
+	End      int64          `json:"end"`
+	Open     bool           `json:"open,omitempty"`
+	Status   string         `json:"status"` // completed | failed | aborted | running | recorded
+	Exit     *int           `json:"exit,omitempty"`
 	// QueryMiss: the harness recorded a failure (status "failed", or a non-zero exit) for a
 	// query kind — a search with no match, a read or listing of a path that is not there,
 	// `git diff --quiet` saying "there are changes", `test`/`which` probes. Status and exit stay
@@ -171,14 +172,17 @@ type Segment struct {
 }
 
 type Marker struct {
-	Fallback bool   `json:"-"` // user_message reconstructed from a raw message line; dropped when an item arrives
-	T        int64  `json:"t"`
-	Kind     string `json:"kind"`
-	Lane     string `json:"lane"`
-	Turn     string `json:"turn,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Ref      string `json:"ref,omitempty"` // op id / agent lane id
-	Src      *Src   `json:"src,omitempty"`
+	SpawnCall   string `json:"spawn_call,omitempty"`
+	SpawnModel  string `json:"spawn_model,omitempty"`
+	SpawnEffort string `json:"spawn_effort,omitempty"`
+	Fallback    bool   `json:"-"` // user_message reconstructed from a raw message line; dropped when an item arrives
+	T           int64  `json:"t"`
+	Kind        string `json:"kind"`
+	Lane        string `json:"lane"`
+	Turn        string `json:"turn,omitempty"`
+	Text        string `json:"text,omitempty"`
+	Ref         string `json:"ref,omitempty"` // op id / agent lane id
+	Src         *Src   `json:"src,omitempty"`
 }
 
 type Turn struct {
@@ -254,6 +258,12 @@ func (t *TokenUsage) Add(o *TokenUsage) {
 }
 
 type Lane struct {
+	Replayed   bool            `json:"replayed_history,omitempty"`
+	SpawnCall  string          `json:"spawn_call,omitempty"`
+	BuiltIn    *bool           `json:"built_in,omitempty"`
+	Defaults   *bool           `json:"launched_with_defaults,omitempty"`
+	Calls      []CallSample    `json:"calls,omitempty"`
+	Context    []ContextEvent  `json:"context_events,omitempty"`
 	ID         string          `json:"id"`
 	Path       string          `json:"path"`
 	Parent     string          `json:"parent,omitempty"`

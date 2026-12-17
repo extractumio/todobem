@@ -715,3 +715,79 @@ dialog::backdrop{background:rgba(8,13,18,.7)}
 .session-insights .si-row p{font-size:13.5px}
 @media (max-width:860px){.dist-row{grid-template-columns:minmax(90px,1fr) minmax(0,1.4fr) 34px 80px}.group-head{grid-template-columns:auto minmax(0,1fr) 20px}.group-head .exposure{grid-column:2;text-align:left;display:flex;gap:8px;align-items:baseline}.report-bar{position:static}.report-bar::after{display:none}}
 @media print{.sidebar,.topbar,.report-bar .ctl,.report-bar .btn,.axis-switch,.page-footer,.card-foot .text-btn,.top-findings,body::before,body::after,.report-bar::after,.tooltip::after,.toast::after,dialog::after{display:none!important}.main-shell,.main{margin:0;padding:0}.report-bar{position:static;border:0}.group-body{display:flex!important}.insight-group{break-inside:avoid;background:#fff;color:#000}.insight-card{background:#fff;color:#000;border:1px solid #999}.evidence .ev-row,.evidence .ev-head{min-width:0}}
+
+.usage {
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.usage summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 5px 0;
+}
+.usage p {
+  font-size: 13px;
+  margin: 6px 0;
+  color: var(--muted);
+}
+.usage-block, .usage-lane {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.usage-lane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(30%, 300px);
+}
+.usage-lane > details {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.usage-plot {
+  width: 100%;
+  fill: none;
+  stroke-width: 2;
+}
+.usage-scroll {
+  overflow: auto;
+  max-height: 390px;
+  margin: 10px 0;
+}
+.usage-table {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  width: 100%;
+  font-size: 13px;
+  border-spacing: 0;
+}
+.usage-table td, .usage-table th {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.usage-table td:first-child, .usage-table th:first-child {
+  text-align: left;
+}
+.usage-table th {
+  position: sticky;
+  top: 0;
+  background: #192934;
+  color: #d3e2ea;
+}
+.usage-table details {
+  white-space: normal;
+  max-width: 340px;
+  text-align: left;
+}
+.usage-bar {
+  min-width: 108px;
+  background: linear-gradient(90deg, #389bc655 var(--width), transparent var(--width));
+}
+.usage-rise {
+  color: #f0a742;
+  font-weight: 700;
+}
+.usage-table .usage-plot {
+  width: 200px;
+}

@@ -44,13 +44,14 @@ type laneParser struct {
 	closedTurn *model.Turn
 	// usage is recorded on every streamed block line of a message, identically; a message is
 	// counted once (countedMsg), and a later line of it that differs adds only the delta.
-	countedMsg string
-	countedUse model.TokenUsage
-	lastCall   model.TokenUsage
-	compaction *model.Operation // a compaction op waiting for the first counted call after it
-	nextOp     int
-	Bytes      int64
-	Decoded    int64
+	countedMsg        string
+	countedUse        model.TokenUsage
+	countedCompaction *model.Operation
+	lastCall          model.TokenUsage
+	compaction        *model.Operation // a compaction op waiting for the first counted call after it
+	nextOp            int
+	Bytes             int64
+	Decoded           int64
 }
 
 type pendingCall struct {
@@ -60,7 +61,7 @@ type pendingCall struct {
 }
 
 func newLaneParser(fm fileMeta) *laneParser {
-	l := &model.Lane{ID: fm.ID, Parent: fm.ParentID, Role: fm.AgentType, Nickname: fm.AgentName, Model: fm.Model, Depth: fm.Depth, File: fm.Path, Started: fm.Started, ByPhase: map[model.Phase]int64{}}
+	l := &model.Lane{ID: fm.ID, SpawnCall: fm.ToolUseID, BuiltIn: fm.BuiltIn, Defaults: fm.Defaults, Parent: fm.ParentID, Role: fm.AgentType, Nickname: fm.AgentName, Model: fm.Model, Depth: fm.Depth, File: fm.Path, Started: fm.Started, ByPhase: map[model.Phase]int64{}}
 	if fm.ParentID == "" {
 		l.Path = "/root"
 		l.Depth = 0
@@ -85,6 +86,7 @@ func newLaneParser(fm fileMeta) *laneParser {
 // envelope is a message line: user, assistant, system or attachment. The payload fields the
 // timeline needs are small; the big ones (tool results, attachments) are never decoded.
 type envelope struct {
+	AttributionSkill string          `json:"attributionSkill"`
 	Type             string          `json:"type"`
 	UUID             string          `json:"uuid"`
 	Timestamp        string          `json:"timestamp"`
@@ -334,6 +336,7 @@ func (p *laneParser) handle(line []byte, start int64) {
 		return // a metadata line (mode, ai-title, last-prompt, …): no timestamp, nothing for the timeline
 	}
 	if isAttachment(line) {
+		p.contextAttachment(line)
 		// harness context attached to the conversation (hook output, reminders): evidence only.
 		// It does not end a turn: a stop hook's output is attached before the stop_hook_summary
 		// that carries the hook's duration, and that summary still belongs to the ending turn.
@@ -618,7 +621,7 @@ func (p *laneParser) onAssistant(env envelope, ts int64, start int64, line []byt
 	if env.Effort != "" {
 		p.turn.Effort = env.Effort
 	}
-	p.countUsage(msg)
+	p.countUsage(msg, ts, env.AttributionSkill)
 	if env.IsAPIError {
 		p.addMarker(ts, "llm_error", p.turn.ID, source.Clip(errorText(env, msg), 300), "", src)
 	}
@@ -736,60 +739,6 @@ func (p *laneParser) onSystem(env envelope, ts int64, start int64, line []byte) 
 	default:
 		// turn_duration, away_summary, informational, agents_killed: evidence only
 		p.finishEnding()
-	}
-}
-
-// ---- tokens
-
-// countUsage counts one model call per assistant message: the lane's usage, the open turn's,
-// and the re-read after an armed compaction (the same accounting as codex/tokens.go).
-func (p *laneParser) countUsage(msg message) {
-	if msg.Usage == nil {
-		return
-	}
-	u := model.TokenUsage{Input: msg.Usage.Input + msg.Usage.CacheRead + msg.Usage.CacheCreate, Cached: msg.Usage.CacheRead, CacheWrite: msg.Usage.CacheCreate, Output: msg.Usage.Output}
-	u.Total = u.Input + u.Output
-	if u.Total <= 0 {
-		return
-	}
-	if msg.ID != "" && msg.ID == p.countedMsg {
-		d := model.TokenUsage{Input: u.Input - p.countedUse.Input, Cached: u.Cached - p.countedUse.Cached, CacheWrite: u.CacheWrite - p.countedUse.CacheWrite, Output: u.Output - p.countedUse.Output, Total: u.Total - p.countedUse.Total}
-		if d == (model.TokenUsage{}) {
-			return
-		}
-		p.countedUse = u
-		p.lane.Tokens.Add(&d)
-		if p.turn != nil && p.turn.Tokens != nil {
-			p.turn.Tokens.Add(&d)
-		}
-		return
-	}
-	p.countedMsg, p.countedUse = msg.ID, u
-	if p.lane.Tokens == nil {
-		p.lane.Tokens = &model.TokenUsage{}
-	}
-	p.lane.Tokens.Add(&u)
-	p.lastCall = u
-	if c := p.compaction; c != nil {
-		re := u
-		c.Tokens = &re
-		p.compaction = nil
-	}
-	t := p.turn
-	if t == nil || t.Status != "open" {
-		return
-	}
-	if t.Tokens == nil {
-		t.Tokens = &model.TokenUsage{}
-	}
-	t.Tokens.Add(&u)
-	t.Responses++
-	if t.First == nil {
-		first := u
-		t.First = &first
-	}
-	if u.Input > t.ContextPeak {
-		t.ContextPeak = u.Input
 	}
 }
 

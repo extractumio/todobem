@@ -475,3 +475,20 @@ func TestFleetAPI(t *testing.T) {
 		t.Fatalf("rows of a removed agent still listed: %d", len(rows))
 	}
 }
+
+func TestAgentReportsUnclosedTurnToHub(t *testing.T) {
+	agent, addr, pin, keyPath, _ := agentFixture(t)
+	hub, fl, _ := hubFixture(t, addr, pin, keyPath)
+	agent.insights.storeFacts("aaaa-1111", insights.Facts{ID: "aaaa-1111", Live: true})
+	agent.insights.mu.Lock()
+	clear(agent.insights.facts)
+	agent.insights.mu.Unlock()
+	if err := fl.PollNow("a1"); err != nil {
+		t.Fatal(err)
+	}
+	var rep insights.Report
+	get(t, hub, "/api/insights/report?period=all", &rep)
+	if rep.Scope.LiveExcluded != 1 || len(rep.Scope.Pending) != 1 {
+		t.Fatalf("open %d pending %d", rep.Scope.LiveExcluded, len(rep.Scope.Pending))
+	}
+}

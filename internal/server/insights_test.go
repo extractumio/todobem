@@ -2,9 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/extractumio/todobem/internal/settings"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/extractumio/todobem/internal/insights"
 )
@@ -83,5 +86,38 @@ func TestInsightsRulesScanAndStatus(t *testing.T) {
 	}
 	if w := insightsRequest(s, http.MethodGet, "/api/insights/nothing"); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown route: %d", w.Code)
+	}
+}
+
+func TestOpenStatusSurvivesRestartWithoutInventingFacts(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	path := writeRolloutAt(t, home, "root-test", 1700000000000, "")
+	start := func() *Server {
+		s := NewWithCache(settings.Homes{Codex: []string{home}}, nil, dir)
+		s.Scan()
+		return s
+	}
+	s := start()
+	s.insights.storeFacts("root-test", insights.Facts{ID: "root-test", Live: true})
+	s = start()
+	p := insights.Params{Period: insights.Period{Kind: "all"}.Resolve(time.Now().UnixMilli())}
+	if sel := s.insights.selectSessions(p); sel.live != 1 || len(sel.pending) != 0 || len(sel.inputs) != 0 {
+		t.Fatal("open root must be excluded from all projects")
+	}
+	p.IncludeLive = true
+	if sel := s.insights.selectSessions(p); len(sel.pending) != 1 || len(sel.inputs) != 0 {
+		t.Fatal("missing full facts")
+	}
+	p.IncludeLive = false
+	p.Period = insights.Period{Kind: "session", Session: "root-test"}
+	if sel := s.insights.selectSessions(p); len(sel.pending) != 1 {
+		t.Fatal("session view must still parse")
+	}
+	earlier := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if start().insights.openAtScan("root-test") {
+		t.Fatal("changed file retained stale status")
 	}
 }

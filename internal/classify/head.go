@@ -292,3 +292,13 @@ func subcommandWord(w string) bool {
 	c := w[0]
 	return c == '_' || c == '.' || c == '/' || c == '~' || c == '$' || c == '@' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
+
+// VisitCommands exposes the same literal executable boundaries used by Head.
+func VisitCommands(cmd string, visit func(string, []string)) {
+	masked, _ := maskHeredocs(cmd)
+	for _, seg := range resolveVars(segments(masked)) {
+		if fields, _, base, ok := unwrapHead(seg); ok {
+			visit(base, fields[1:])
+		}
+	}
+}

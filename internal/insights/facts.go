@@ -27,7 +27,7 @@ import (
 // command's shares land in their categories) with the shared calls and time apart. 14: delivery
 // facts count test-running hooks and ordered compound change, test and push shares. 15: failed
 // compounds leave their per-share test verdict explicitly ambiguous.
-const FactsVersion = 16
+const FactsVersion = 17
 
 // Facts is everything the detectors need about one session, in a few KB.
 type Facts struct {
@@ -97,6 +97,13 @@ const (
 )
 
 type AgentFacts struct {
+	Replayed     bool     `json:"replayed_history,omitempty"`
+	Models       []string `json:"models,omitempty"`
+	CatalogBytes int      `json:"catalog_bytes,omitempty"`
+	CatalogCount int      `json:"catalog_count,omitempty"`
+	Invocations  int      `json:"invocations,omitempty"`
+	CrossCalls   int      `json:"cross_calls,omitempty"`
+
 	ID       string            `json:"id"`
 	Path     string            `json:"path"`
 	Role     string            `json:"role,omitempty"`
@@ -450,10 +457,37 @@ func copyLifecycles(m map[model.Lifecycle]int64) map[model.Lifecycle]int64 {
 }
 
 func agentFacts(l *model.Lane, isRoot bool) AgentFacts {
-	a := AgentFacts{ID: l.ID, Path: l.Path, Role: l.Role, Model: l.Model, Depth: l.Depth, Kind: laneKind(l, isRoot), Started: l.Started, Ended: l.Ended, InTurnMs: l.InTurnMs, Turns: len(l.Turns), Ops: len(l.Ops), Tokens: l.Tokens, Active: l.Active}
-	if len(l.Turns) > 0 {
+	a := AgentFacts{Replayed: l.Replayed, ID: l.ID, Path: l.Path, Role: l.Role, Model: l.Model, Depth: l.Depth, Kind: laneKind(l, isRoot), Started: l.Started, Ended: l.Ended, InTurnMs: l.InTurnMs, Turns: len(l.Turns), Ops: len(l.Ops), Tokens: l.Tokens, Active: l.Active}
+	for _, c := range l.Calls {
+		if len(a.Models) == 0 || a.Models[len(a.Models)-1] != c.Model {
+			a.Models = append(a.Models, c.Model)
+		}
+	}
+	if len(l.Calls) > 0 {
+		a.First = &l.Calls[0].TokenUsage
+	} else if len(l.Turns) > 0 {
 		a.First = l.Turns[0].First
 	}
+	for _, e := range l.Context {
+		if e.Kind == "Skill catalog" {
+			a.CatalogBytes = e.Bytes
+			a.CatalogCount = len(e.Names)
+			break
+		}
+	}
+	for _, m := range l.Markers {
+		if m.Kind == "skill" {
+			a.Invocations++
+		}
+	}
+	for _, o := range l.Ops {
+		for _, e := range o.Evidence {
+			if e.Kind == "CLI call" || e.Kind == "Review command" {
+				a.CrossCalls++
+			}
+		}
+	}
+
 	return a
 }
 

@@ -108,7 +108,7 @@ size, mtime, start, cwd, branch, CLI version, model, the harness's own title, th
 harnesses use UUIDs; `Meta.Source` names the format of a row), sources consulted in
 registration order. A rollout copied into two homes is one session, from the first home.
 
-### 2.1 Codex CLI rollouts (`internal/codex`, CLI 0.134 → 0.154 verified)
+### 2.1 Codex CLI rollouts (`internal/codex`, CLI 0.134 → 0.154 and samples through 0.178.0)
 
 One JSONL file per *thread*; a sub-agent is its own file linked to the parent through
 `session_meta.payload.source.subagent.thread_spawn.parent_thread_id` (with `agent_path`,
@@ -136,7 +136,8 @@ for names; sub-agent files are attached to their root by the parent chain.
 | `message` with `skills.selected_skill_instructions` | a `skill` marker and `Turn.Skill`: the harness's record that a skill was invoked (never the words of a prompt) |
 | `turn_context` | model, reasoning effort, collaboration mode (`plan`) per turn |
 | `token_count` (cumulative `total_token_usage`, `last_token_usage`) | tokens per lane, turn and compaction |
-| `token_usage_record` (CLI ≥ 0.153) | `root_turn_id` on sub-agent files: the harness's link from a sub-agent turn to the root turn |
+| `token_usage_record` (CLI ≥ 0.153) | root turn link, response ID, actual model and per-call usage when present |
+| developer message with `host_skills.instructions` or `model.base_instructions` | tagged skills section (names, UTF-8 bytes, root aliases resolved in memory for system and plugin labels) or base message size |
 | `compacted`, `world_state`, `inter_agent_communication_metadata` | skipped by prefix, never decoded (up to 5 MB per line) |
 
 Facts that shape the adapter: commands inside one `exec` call run in parallel, so intervals
@@ -147,20 +148,28 @@ completed` cycles. A forked child file echoes the parent's history (`fork_turns:
 turns with no items are dropped (superseded within 5 s or completed within 1 s); a
 `task_complete` for a turn the file never opened is ignored.
 
-**Token accounting** (`tokens.go`): `total_token_usage` is cumulative per thread, written more
+On child files with `subagent_history_start_ordinal`, ignore replay before that ordinal after
+the first header. Read `root_turn_id` from task start too. SubAgentActivity records carry the
+launch model and reasoning effort when available.
+
+**Token accounting** (`tokens.go`). A unique response ID with positive usage counts immediately,
+including when interrupted before the corresponding counter. Within the turn, pair each record
+with at most one matching counter by the full usage tuple, in either order. Unpaired counters
+still count. Identical usage on unrelated calls with complementary missing events cannot be
+distinguished. For legacy records, `total_token_usage` is cumulative per thread, written more
 than once per call, restarts when a thread is resumed, and a forked child inherits its parent's
-value. A lane's usage is therefore the sum of `last_token_usage` over the records where the total
+value. A counter-only lane's usage is therefore the sum of `last_token_usage` over the records where the total
 *changed* — never the last cumulative value, never a plain sum. All-zero records (around
 compactions) are never counted; a compaction op keeps the last real call before it (`context`)
 and the first real call after it (`tokens`, the re-read). Every counted record sits inside a
 turn, so per lane `Σ turns.tokens == lane.tokens` (checked by `cmd/dump`).
 
-### 2.2 Claude Code session logs (`internal/claude`, CLI 2.1.226 → 2.1.270 verified)
+### 2.2 Claude Code session logs (`internal/claude`, CLI 2.1.226 → 2.1.270 and samples through 2.1.347)
 
 Layout: `~/.claude/projects/<encoded cwd>/<session-id>.jsonl` is a root session; a sub-agent
 spawned by the Agent tool is `<session-id>/subagents/agent-<id>.jsonl` next to
 `agent-<id>.meta.json` (`agentType`, `name`, `description`, `model`, `spawnDepth`,
-`toolUseId`); every agent file, a nested agent's too, sits directly under the root's
+`toolUseId`, optional `isBuiltIn` and `launchedWithDefaults`); every agent file, a nested agent's too, sits directly under the root's
 `subagents/` (the lane tree is flat); `tool-results/` is never read. Only that layout is walked.
 
 There is no session header. Message lines (`user`, `assistant`, `system`, `attachment`) start
@@ -179,7 +188,8 @@ pending question); no line longer than 256 KB is decoded there.
 | `user` with `tool_result` (`is_error`, `Exit code N`, `returnCodeInterpretation`, `interrupted`, `backgroundTaskId`, `agentId`) | op end, status and exit; the sub-agent lane link; background polls |
 | `system/stop_hook_summary` | one `wait_worker/hook` op per hook (`hookInfos`: command and duration; each ends at the summary line), titled by the command, its classification in `rule` (`hook · test/go test`) and the retry identity of a shell call, so a hook re-running the agent's command joins its group and a test hook is a recorded verification (§10); `hookErrors` marks every hook of the summary failed (the harness does not say which); the turn ends when the hooks are done. The hook's output is attached (`attachment`) before the summary and does not close the turn; a summary that arrives after a queued prompt opened the next turn still belongs to the turn that ended |
 | `system/compact_boundary` (`preTokens`, `postTokens`, `durationMs`) | a compaction op |
-| `system/local_command`, `model_refusal_*`, `attachment` lines | evidence only |
+| `attachment` with `skill_listing`, `skill_mention`, `instructions`, `invoked_skills`, `prompt_snapshot` | catalog names, mentions, instruction filenames, restored skills and text sizes. No prompt bodies retained. Assistant `attributionSkill` labels a response without creating another invocation |
+| `system/local_command`, `model_refusal_*`, remaining attachments | timing evidence only |
 | `permissionMode: plan` on a prompt | `Turn.Mode = "plan"` |
 
 Facts: tool timing is call line → result line; there is no exit code, only `is_error` and the
@@ -229,6 +239,7 @@ Session  { id, source, host?, title, cwd, branch, model, version, cli, started, 
            lanes: Lane[] (lanes[0] is the root), groups: Group[], totals: Totals,
            parallel: {agent_ms, wall_ms, agents}, bytes }
 Lane     { id, path ("/root", "/root/design_review"), parent, role, nickname, model, depth, file,
+           spawn_call?, replayed_history?, built_in?, launched_with_defaults?, calls: CallSample[], context_events: ContextEvent[],
            started, ended, live, turns: Turn[], ops: Operation[], segments: Segment[], markers: Marker[],
            active: [{s,e}] (the lane's own turns), tokens, by_phase, raw_by_phase, by_lifecycle,
            lc (a stage pinned on the whole lane by the agent's spawn role), in_turn_ms }
@@ -239,9 +250,11 @@ Turn     { id, start, end, status: completed|aborted|open|orphaned, trigger: use
 Operation{ id, lane, turn, phase, kind ("<tool kind>|<role>" once grouped), sub, lc, lc_rule,
            start, end, open, status: completed|failed|aborted|running|recorded, exit, query_miss,
            title, identity, group, attempt, parallel, remote, queued, background, rule,
-           context, tokens (compaction ops), src: {file, off, len} }
+           evidence: ContextEvent[], context, tokens (compaction ops), src: {file, off, len} }
 Segment  { s, e, p: phase, lc: lifecycle, op }   // exclusive partition of [started, ended]
-Marker   { t, kind, lane, turn, text, ref, src }
+Marker   { t, kind, lane, turn, text, ref, src, spawn_call?, spawn_model?, spawn_effort? }
+CallSample { t, model?, skill?, input, cached, cache_write, output, reasoning, total }
+ContextEvent { t, kind, names?, bytes? }
 Group    { id, identity, phase, title, start, end, attempts, failed, members, lanes }
 Totals   { elapsed_ms, in_turn_ms, raw_ops_ms, by_phase, raw_by_phase, by_lifecycle, by_kind,
            ops, turns, user_messages, system_messages, questions, compactions, failed_ops,
@@ -996,6 +1009,15 @@ allowed, no inline scripts) as the backstop: a renderer bug cannot become a scri
 request. `app_test.js` holds the structural invariant (only the
 renderer's tags and attributes, only web hrefs) under hostile inputs.
 
+The Context & agents panel (`context.js`) shows per-lane input and cache reads in call order.
+Expand a lane to merge context events, response samples, skill invocations, compactions and
+operation evidence by timestamp. The largest positive adjacent input change links to the timeline.
+Repeated reads group by basename. Evidence covers Read and selected literal shell readers of
+Markdown plus calls to the other CLI in parsed command segments. An attempted read gives no
+guarantee of injection. Only an explicit review command is labeled as such. Skill origin labels
+require a literal .system or plugins path. Text byte counts can overlap and are never added to
+token counts. Claude spawn markers can link by tool use ID before the result arrives.
+
 ### 9.2 The timeline
 
 One row per lane (root first, sub-agents indented by depth with a ▶ at spawn and a dashed link
@@ -1070,6 +1092,18 @@ no threshold on a duration that explains anything, no LLM step (the one fuzzy jo
 unknown commands into overlay rules — is handed to the user as a copyable prompt). Plain English
 everywhere a reader looks; every visible string lives in `INSIGHT_TEXT` and a test checks
 sentence length.
+
+Token trends use the report selection and separate each source and host. Sessions with positive
+usage are ordered by start. The headline compares mean all-lane tokens in equal halves, leaving
+out the middle session for odd counts. Rows compare adjacent sessions. First input includes task,
+cache reads and inherited history. A missing first input is excluded from that mean. Agent
+summaries retain model transitions, first catalog size, explicit invocations and other CLI counts.
+Groups by main model sequence compare session totals, root in-turn time and recorded change,
+verification and push activity. Role groups use each agent's own time and usage. Codex launches are also grouped by
+recorded replay (a child history boundary above ordinal one). An absent signal cannot establish
+that no context was inherited. These are
+observations across different tasks, with no causal attribution or delivery score.
+Derived cache version 12 and facts version 17 require regeneration.
 
 ### 10.1 Facts
 
@@ -1156,6 +1190,15 @@ split at 4 h, the 1 s floor under which a gap is not a reply, the gap buckets 5 
 
 ### 10.3 The report and the scanner
 
+A period with only pending sessions prompts for analysis. Coverage counts sessions with facts
+and the pending queue. The report carries active scan progress so reloads resume polling.
+An empty report reloads as its queue shrinks. Agents keep open-session fingerprints
+separately so eviction of detailed facts preserves live status.
+After a scan the local cache stores an open-turn flag in a separate `open` sidecar under the
+source fingerprint. It excludes unchanged open roots from closed reports after a restart.
+Explicit live and single-session reports still need actual facts. An agent also sends the
+digest's open flag in the session list. A hub defers fetching facts until that row closes.
+
 `Build(params, facts)` selects the closed sessions whose last activity lies inside the period
 (`7d`, `30d` default, `90d`, `all`, `custom`, `session`; live sessions never count unless asked),
 optionally narrowed to sources; runs every detector; aggregates findings per rule and per key
@@ -1211,7 +1254,7 @@ whole file; skip lines whose first 200 bytes do not carry a needed type):
    (waiting for the user);
 3. user messages on the root (human only, harness injections excluded) and the first text;
 4. sub-agent files and their paths (the parent chain);
-5. tokens per file (Codex: Σ `last_token_usage` over the records whose total changed; Claude
+5. tokens per file (Codex: unique response usages plus unmatched changed counters, Claude
    Code: once per message id) and per session;
 6. commands on all files: count, the 10 longest with exit code, duration and an independent
    category (code, build, test, release, infra, wait, service, unknown);

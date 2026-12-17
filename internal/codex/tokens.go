@@ -6,7 +6,8 @@ import (
 	"github.com/extractumio/todobem/internal/model"
 )
 
-// Token accounting for one lane. A Codex thread reports usage in event_msg/token_count records:
+// Response records are paired one-to-one with matching legacy usage in the same turn.
+// Legacy token accounting for one lane. A Codex thread reports usage in event_msg/token_count records:
 // total_token_usage is the thread's cumulative counter and last_token_usage the usage of the
 // model call just made. The record is written more often than once per call (a repeat carries
 // the same total), the counter restarts when a thread is resumed, a forked child starts from its
@@ -55,12 +56,25 @@ func (p *laneParser) noteTokenCount(line []byte) {
 		use = tokenUsage{Total: total - p.tokenTotal}
 	}
 	p.tokenTotal = total
-	p.countCall(use)
+	if p.mirrors[use] > 0 {
+		p.mirrors[use]--
+		return
+	}
+	if p.counters == nil {
+		p.counters = map[tokenUsage][]int{}
+	}
+	p.counters[use] = append(p.counters[use], len(p.lane.Calls))
+	name := ""
+	if p.turn != nil {
+		name = p.turn.Model
+	}
+	p.countCall(use, prefixTS(line), name)
 }
 
 // countCall adds one counted model call to the lane, to the open turn and to a compaction
 // waiting for the call that followed it.
-func (p *laneParser) countCall(use tokenUsage) {
+func (p *laneParser) countCall(use tokenUsage, ts int64, name string) {
+	p.lane.Calls = append(p.lane.Calls, model.CallSample{T: ts, Model: name, TokenUsage: *use.usage()})
 	if p.lane.Tokens == nil {
 		p.lane.Tokens = &model.TokenUsage{}
 	}
@@ -96,23 +110,52 @@ func (p *laneParser) noteCompaction(op *model.Operation) {
 	p.compaction = op
 }
 
-// noteTokenUsageRecord reads root_turn_id from a token_usage_record (CLI >= 0.153): the
-// harness's own link from a sub-agent's model call to the root turn that was running. A root
-// lane needs nothing from it (turn_id == root_turn_id there), so only sub-agent files decode it.
+// A response record precedes its delayed token_count mirror. The latter can
+// disappear on interruption. Older turns have only the counter.
 func (p *laneParser) noteTokenUsageRecord(line []byte) {
-	if p.meta.ParentID == "" || p.turn == nil || p.turn.RootTurn != "" {
-		return
+	var r struct {
+		Payload struct {
+			Turn   string     `json:"turn_id"`
+			Root   string     `json:"root_turn_id"`
+			Thread string     `json:"thread_id"`
+			ID     string     `json:"response_id"`
+			Model  string     `json:"model"`
+			Usage  tokenUsage `json:"usage"`
+		} `json:"payload"`
 	}
-	var rl rawLine
-	var rec struct {
-		TurnID     string `json:"turn_id"`
-		RootTurnID string `json:"root_turn_id"`
-	}
-	if json.Unmarshal(line, &rl) != nil || json.Unmarshal(rl.Payload, &rec) != nil {
+	if json.Unmarshal(line, &r) != nil {
 		return
 	}
 	p.Decoded += int64(len(line))
-	if rec.RootTurnID != "" && rec.TurnID == p.turn.ID {
-		p.turn.RootTurn = rec.RootTurnID
+	a := r.Payload
+	t := p.turn
+	if t == nil || a.Turn != t.ID || (a.Thread != "" && a.Thread != p.meta.ThreadID) {
+		return
 	}
+	if p.meta.ParentID != "" && a.Root != "" {
+		t.RootTurn = a.Root
+	}
+	if a.ID == "" || a.Usage.Total <= 0 || p.responses[a.ID] {
+		return
+	}
+	if p.responses == nil {
+		p.responses = map[string]bool{}
+	}
+	p.responses[a.ID] = true
+
+	if a.Model == "" {
+		a.Model = t.Model
+	}
+	// Pair one counter with one response, even across incremental reads.
+	if indices := p.counters[a.Usage]; len(indices) > 0 {
+		c := &p.lane.Calls[indices[0]]
+		c.Model = a.Model
+		p.counters[a.Usage] = indices[1:]
+		return
+	}
+	if p.mirrors == nil {
+		p.mirrors = map[tokenUsage]int{}
+	}
+	p.mirrors[a.Usage]++
+	p.countCall(a.Usage, prefixTS(line), a.Model)
 }

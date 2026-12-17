@@ -173,7 +173,21 @@ func (a *agentSvc) handleHello(w http.ResponseWriter, r *http.Request) {
 // handleSessions is the delta list: the rows changed since the cursor, or every row.
 func (a *agentSvc) handleSessions(w http.ResponseWriter, r *http.Request) {
 	a.srv.maybeScan(20 * time.Second)
-	writeJSON(w, a.tracker.Page(r.URL.Query().Get("since"), a.srv.summaries()))
+	rows := a.srv.summaries()
+	// The private digest also sees open turns that no viewer has opened.
+	for i, r := range rows {
+		if r.Live {
+			continue
+		}
+		svc := a.srv.insights
+		svc.mu.Lock()
+		fp, ok := svc.openFP[r.ID]
+		svc.mu.Unlock()
+		if ok && fp.Equal(a.srv.fingerprint(r.ID)) {
+			rows[i].Live = true
+		}
+	}
+	writeJSON(w, a.tracker.Page(r.URL.Query().Get("since"), rows))
 }
 
 // handleSession serves one model as the cache file (conditional on If-None-Match) or its version.

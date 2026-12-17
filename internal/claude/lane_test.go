@@ -391,7 +391,7 @@ func TestSubAgentsBackgroundBashAndCompaction(t *testing.T) {
 	}
 	os.MkdirAll(filepath.Join(filepath.Dir(root), fxSession, "tool-results"), 0700)
 	os.WriteFile(filepath.Join(filepath.Dir(root), fxSession, "tool-results", "big.txt"), []byte("ignored"), 0600)
-	os.WriteFile(filepath.Join(subDir, agent+".meta.json"), []byte(`{"agentType":"pragmatic","description":"Review the change","name":"reviewer","spawnDepth":1,"model":"opus","toolUseId":"t1"}`), 0600)
+	os.WriteFile(filepath.Join(subDir, agent+".meta.json"), []byte(`{"agentType":"pragmatic","description":"Review the change","name":"reviewer","spawnDepth":1,"model":"opus","toolUseId":"t1","isBuiltIn":false,"launchedWithDefaults":true}`), 0600)
 	sub := msgLine("user", 2_500, "su1", map[string]any{"agentId": strings.TrimPrefix(agent, "agent-"), "message": map[string]any{"role": "user", "content": "Review …"}}) +
 		assistantLine(4_000, "sa1", "sm1", "tool_use", toolUse("st1", "Grep", map[string]any{"pattern": "TODO", "path": "pkg"}), usage{in: 500, out: 20}) +
 		resultLine(4_200, "sr1", "st1", "No matches", false, map[string]any{"returnCodeInterpretation": "No matches found"}) +
@@ -404,7 +404,7 @@ func TestSubAgentsBackgroundBashAndCompaction(t *testing.T) {
 		t.Fatalf("lanes: %d", len(m.Lanes))
 	}
 	rl, al := m.Lanes[0], m.Lanes[1]
-	if al.ID != agent || al.Path != "/root/reviewer" || al.Role != "pragmatic" || al.Nickname != "reviewer" || al.Depth != 1 || al.Parent != fxSession || al.Model != "claude-synthetic-1" {
+	if al.SpawnCall != "t1" || al.BuiltIn == nil || *al.BuiltIn || al.Defaults == nil || !*al.Defaults || al.ID != agent || al.Path != "/root/reviewer" || al.Role != "pragmatic" || al.Nickname != "reviewer" || al.Depth != 1 || al.Parent != fxSession || al.Model != "claude-synthetic-1" {
 		t.Fatalf("sub-agent lane: %+v", al)
 	}
 	if len(al.Turns) != 1 || al.Turns[0].Status != "completed" || al.Turns[0].End != 29_000 || al.Live {
@@ -673,5 +673,17 @@ func TestStopHookSummaryAfterAnAttachmentStaysInItsTurn(t *testing.T) {
 	}
 	if root.Turns[0].End != 10_000 || root.Turns[1].Start != 10_450 {
 		t.Fatalf("turns unchanged by the late summary: %+v %+v", root.Turns[0], root.Turns[1])
+	}
+}
+
+func TestContextAndCorrectedFirst(t *testing.T) {
+	h, _ := home(t, promptLine(1000, "a", "example", nil)+
+		msgLine("attachment", 1100, "b", map[string]any{"attachment": json.RawMessage(`{"type":"skill_listing","names":["example"],"content":"abc"}`)})+
+		assistantLine(1200, "c", "one", "", thinking(), usage{1, 20, 3, 5})+
+		assistantLine(1300, "d", "one", "end_turn", text("done"), usage{2, 25, 3, 6}))
+	_, s := open(t, h)
+	l := s.Model.Lanes[0]
+	if len(l.Context) != 1 || l.Context[0].Bytes != 3 || len(l.Calls) != 1 || l.Calls[0].Total != 36 || l.Turns[0].First.Input != 30 || l.Turns[0].ContextPeak != 30 {
+		t.Fatalf("%+v %+v", l.Context, l.Calls)
 	}
 }

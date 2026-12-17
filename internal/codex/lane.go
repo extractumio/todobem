@@ -38,13 +38,17 @@ type laneParser struct {
 	// tokenTotal is the cumulative total_tokens of the last counted token_count record. The
 	// counter restarts (a resumed thread) and a forked child inherits its parent's value, so
 	// the lane's usage is the sum of last_token_usage over the records where it changed.
-	tokenTotal  int64
-	lastCall    tokenUsage       // the last counted call: its input is the context a compaction starts from
-	compaction  *model.Operation // a compaction op waiting for the first counted call after it (the re-read)
-	nextOp      int
-	lastOrdinal int64
-	Bytes       int64 // bytes read
-	Decoded     int64 // bytes JSON-decoded
+	tokenTotal   int64
+	historyStart int64
+	mirrors      map[tokenUsage]int
+	counters     map[tokenUsage][]int
+	responses    map[string]bool
+	lastCall     tokenUsage       // the last counted call: its input is the context a compaction starts from
+	compaction   *model.Operation // a compaction op waiting for the first counted call after it (the re-read)
+	nextOp       int
+	lastOrdinal  int64
+	Bytes        int64 // bytes read
+	Decoded      int64 // bytes JSON-decoded
 }
 
 type pendingCall struct {
@@ -125,6 +129,8 @@ type textItem struct {
 }
 
 type subAgentItem struct {
+	Model         string `json:"model"`
+	Effort        string `json:"reasoning_effort"`
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
 	AgentThreadID string `json:"agent_thread_id"`
@@ -185,6 +191,7 @@ type agentMsg struct {
 }
 
 type taskEvent struct {
+	RootTurn    string `json:"root_turn_id"`
 	TurnID      string `json:"turn_id"`
 	LastMessage string `json:"last_agent_message"`
 	Reason      string `json:"reason"`
@@ -246,28 +253,6 @@ func (p *laneParser) noteUserInput(ts int64, turn, text string, src *model.Src, 
 	}
 	p.addMarker(ts, "user_message", turn, text, "", src)
 	p.lane.Markers[len(p.lane.Markers)-1].Fallback = fallback
-}
-
-// noteSkillSelection records that a skill was actually invoked in the current turn: it sets the
-// turn's Skill (so model.Derive can flag review turns) and drops a point marker. Attributed to the
-// open turn — the injection always follows this turn's task_started and user message.
-func (p *laneParser) noteSkillSelection(ts int64, name, path string, src *model.Src) {
-	turn := p.turnID()
-	if turn != "" {
-		for i := len(p.lane.Turns) - 1; i >= 0; i-- {
-			if p.lane.Turns[i].ID == turn {
-				if p.lane.Turns[i].Skill == "" {
-					p.lane.Turns[i].Skill = name
-				}
-				break
-			}
-		}
-	}
-	text := name
-	if path != "" {
-		text = name + "\n" + path
-	}
-	p.addMarker(ts, "skill", turn, text, name, src)
 }
 
 // The same final text can appear in a response message, a timed AgentMessage
@@ -379,7 +364,13 @@ func (p *laneParser) Consume(now int64) error {
 					p.lastOrdinal = v
 				}
 			}
-			p.handle(line, start)
+			if start == 0 && p.meta.ParentID != "" {
+				p.historyStart = historyBoundary(line)
+				p.lane.Replayed = p.historyStart > 1
+			}
+			if start == 0 || p.lastOrdinal >= p.historyStart {
+				p.handle(line, start)
+			}
 		}
 		p.off = tr.Offset()
 	}
@@ -498,7 +489,11 @@ func (p *laneParser) handleEvent(line []byte, start int64, ts int64) {
 				p.closeTurn(ts, "orphaned", "")
 			}
 		}
+		p.mirrors, p.counters = nil, nil
 		p.turn = &model.Turn{ID: te.TurnID, Start: ts, End: ts, Status: "open"}
+		if p.meta.ParentID != "" {
+			p.turn.RootTurn = te.RootTurn
+		}
 		p.lane.Turns = append(p.lane.Turns, p.turn)
 		p.addMarker(ts, "turn_start", te.TurnID, "", "", p.src(start, line))
 	case "task_complete", "turn_aborted":
@@ -686,6 +681,8 @@ func (p *laneParser) handleItem(line []byte, start int64, ts int64) {
 		var sa subAgentItem
 		json.Unmarshal(ic.Item, &sa)
 		p.addMarker(ts, "agent_"+sa.Kind, ic.TurnID, sa.AgentPath, sa.AgentThreadID, src)
+		mk := &p.lane.Markers[len(p.lane.Markers)-1]
+		mk.SpawnModel, mk.SpawnEffort = sa.Model, sa.Effort
 	case "ContextCompaction":
 		op := p.newOp(head.ID, ic.TurnID, classify.Compaction, "compaction", s, e, src)
 		op.Title = "context compaction"
@@ -749,6 +746,7 @@ func (p *laneParser) handleResponseItem(line []byte, start int64, ts int64) {
 		}
 		p.onOutput(fo, ts, start, line)
 	case "message":
+		p.contextMessage(line, ts)
 		// A skills.selected_skill_instructions injection is the harness's record that a skill was
 		// actually invoked (not merely named in a prompt). Detect it before the user-message fast
 		// path below drops role=user messages.
@@ -1062,6 +1060,7 @@ func (p *laneParser) commandOp(id, turn, cmd, codexKind string, s, e int64, src 
 	op := p.newOp(id, turn, res.Phase, res.Kind, s, e, src)
 	op.Title = res.Title
 	op.Detail = source.Clip(cmd, 2000)
+	op.NoteCommand(cmd, "claude")
 	op.Identity = res.Identity
 	op.Remote = res.Remote
 	op.Queued = res.Queued
@@ -1094,7 +1093,7 @@ func (p *laneParser) newOp(id, turn string, phase model.Phase, kind string, s, e
 // marker records activity, including tools such as plans and questions that do
 // not create operations.
 func (p *laneParser) turnIsEmpty(t *model.Turn) bool {
-	if t.Final != "" {
+	if t.Final != "" || t.Responses > 0 {
 		return false
 	}
 	for _, o := range p.lane.Ops {

@@ -87,6 +87,14 @@ func main() {
 	rd, dec := s.IOStats()
 	fmt.Printf("bytes read %d MB, JSON-decoded %d MB (%.0f%%)\n", rd/1e6, dec/1e6, float64(dec)*100/float64(rd))
 	for _, l := range m.Lanes {
+		var calls model.TokenUsage
+		for _, c := range l.Calls {
+			calls.Add(&c.TokenUsage)
+		}
+		if l.Tokens != nil && calls != *l.Tokens {
+			fmt.Println("  !! call mismatch")
+		}
+		fmt.Printf("  calls=%d tokens=%d context=%d\n", len(l.Calls), calls.Total, len(l.Context))
 		var part int64
 		for _, sg := range l.Segments {
 			part += sg.End - sg.Start

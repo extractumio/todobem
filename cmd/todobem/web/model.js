@@ -68,8 +68,10 @@ function prepare(m) {
   for (const l of m.lanes) for (const o of l.ops) if (runSize.get(o.run) < 2) delete o.run;
   // Spawn/complete markers live on the parent lane; index them by child lane id.
   m.agentMarks = new Map();
+  const bySpawn = new Map(m.lanes.filter(l => l.spawn_call).map(l => [l.spawn_call, l.id]));
   for (const l of m.lanes) {
     for (const mk of l.markers) {
+      if (mk.kind === 'agent_started' && !mk.ref && mk.spawn_call) mk.ref = bySpawn.get(mk.spawn_call);
       if (!mk.kind.startsWith('agent_') || !mk.ref) continue;
       if (!m.agentMarks.has(mk.ref)) m.agentMarks.set(mk.ref, []);
       m.agentMarks.get(mk.ref).push(mk);

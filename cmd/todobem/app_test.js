@@ -2760,3 +2760,56 @@ test('a remote session whose agent did not answer says so and offers a retry', a
   assert.doesNotMatch(h.node('main').innerHTML, /retry-session/);
   assert.equal(h.errors.length, 2, 'each failed load is logged to the console, nothing else');
 });
+
+test('context history escapes labels, marks jumps and separates missing usage', () => {
+  const {run} = harness();
+  const html = run(`laneHistory({id:'lane', calls:[{t:1,input:10,total:12,output:2,cached:0,model:'a'}, {t:2,input:45,total:47,output:2,cached:8,model:'b'}],context_events:[{t:1,kind:'Skill catalog',names:['<demo>']}]})`);
+  assert.match(html, /Model switch/);
+  assert.match(html, /\+35/);
+  assert.match(html, /&lt;demo&gt;/);
+  const report = run(`trendHTML([10,0,20].map((total,i)=>({id:String(i),source:'codex',started:i,time:1000,agents:[],tokens:{total,cached:0}})))`);
+  assert.match(report, /2\/3 sessions/);
+  assert.match(report, /\+100%/);
+});
+
+test('agent launch links by tool use before the result arrives', () => {
+  const {run} = harness();
+  const id = run(`prepare({lanes:[{id:'p',markers:[{t:12,kind:'agent_started',lane:'p',spawn_call:'call'}]},{id:'agent-a',parent:'p',spawn_call:'call'}]}).agentMarks.get('agent-a')[0].lane`);
+  assert.equal(id, 'p');
+});
+
+test('recorded replay counts only measured first inputs', () => {
+  const {run} = harness();
+  const report = run(`trendHTML([{id:'root',source:'codex',started:1,time:2000,tokens:{total:150,cached:80},agents:[{}, {replayed_history:true,first:{input:120,cached:80}}, {replayed_history:true}]}])`);
+  assert.match(report, /1 session ·/);
+  assert.match(report, /Recorded replay<\/td><td>2<\/td><td>1<\/td><td>120<\/td><td>80<\/td><td>40/);
+});
+
+test('all pending sessions show coverage and analysis progress instead of an empty period', async () => {
+  const h = await harness().ready();
+  const pending = Array.from({length:815}, (_,i) => ({id:String(i)}));
+  await openInsights(h, insightsReport({sessions:0, fallback:'no_sessions', pending}));
+  assert.match(h.node('main').innerHTML, /Based on 0 of 815 sessions/);
+  assert.match(h.node('main').innerHTML, /Choose Analyze/);
+  assert.doesNotMatch(h.node('main').innerHTML, /No closed sessions|0 closed sessions/);
+  h.action('ins-scan');
+  h.take('/api/insights/scan?period=30d').resolve({scan:{running:true,total:815,done:0}});
+  await flush();
+  assert.match(h.node('main').innerHTML, /Analysis is running/);
+  assert.equal(h.run("periodLabel({kind:'all'})"), 'All time');
+});
+
+test('pending remote facts do not offer a local scan', async () => {
+  const h = await harness().ready();
+  await openInsights(h, insightsReport({sessions:0, fallback:'no_sessions', pending:[{id:'one@buildhost'}]}));
+  assert.match(h.node('main').innerHTML, /Waiting for remote reports/);
+  assert.doesNotMatch(h.node('main').innerHTML, /data-action="ins-scan"|No closed sessions/);
+  h.run('void insightsPoll()');
+  h.take('/api/insights/report?period=30d&probe=1').resolve({pending:0});
+  await flush();
+  h.take('/api/sessions').resolve([]);
+  await flush();
+  h.take('/api/insights/report?period=30d').resolve(insightsReport());
+  await flush();
+  assert.match(h.node('main').innerHTML, /Cache after a break/);
+});

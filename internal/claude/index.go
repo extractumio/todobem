@@ -26,6 +26,7 @@ import (
 
 // fileMeta is one session file: the shared Meta plus what the sub-agent meta file says.
 type fileMeta struct {
+	BuiltIn, Defaults *bool
 	source.Meta
 	Valid bool
 	// sub-agent files: agent-<id>.meta.json
@@ -267,6 +268,8 @@ func aiTitle(line []byte) string {
 
 // agentMeta is agent-<id>.meta.json: who the sub-agent is.
 type agentMeta struct {
+	BuiltIn         *bool  `json:"isBuiltIn"`
+	Defaults        *bool  `json:"launchedWithDefaults"`
 	AgentType       string `json:"agentType"`
 	CustomAgentType string `json:"customAgentType"`
 	Name            string `json:"name"`
@@ -285,6 +288,7 @@ func readAgent(path string, st fs.FileInfo, parent string) fileMeta {
 	if data, err := os.ReadFile(strings.TrimSuffix(path, ".jsonl") + ".meta.json"); err == nil {
 		var am agentMeta
 		if json.Unmarshal(data, &am) == nil {
+			fm.BuiltIn, fm.Defaults = am.BuiltIn, am.Defaults
 			fm.AgentType = source.OrDefault(am.CustomAgentType, am.AgentType)
 			fm.AgentName, fm.Description, fm.Model, fm.Depth, fm.ToolUseID = am.Name, am.Description, am.Model, am.SpawnDepth, am.ToolUseID
 		}

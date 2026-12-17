@@ -390,7 +390,9 @@ function keepPlace(paint) {
   const focusID = active && active.id ? active.id : '';
   const range = focusID && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
   const scrolled = $$('.scroll-fade').map(el => [el.scrollTop || 0, el.scrollLeft || 0]);
+  const restoreUsage = preserveUsage();
   paint();
+  restoreUsage();
   const after = $$('.scroll-fade');
   if (after.length === scrolled.length) after.forEach((el, i) => { if (scrolled[i][0] || scrolled[i][1]) { el.scrollTop = scrolled[i][0]; el.scrollLeft = scrolled[i][1]; } });
   if (focusID) {
@@ -675,7 +677,7 @@ function refreshSessionList() {
 }
 
 /* ---------- session page ---------- */
-function fmtTok(n) { n = Number(n) || 0; return n >= 1e9 ? (n / 1e9).toFixed(2) + ' B' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' M' : n >= 1e3 ? (n / 1e3).toFixed(0) + ' k' : String(n); }
+
 function metricsHTML() {
   const m = current(), t = windowStats(m.started, m.ended), tk = m.totals.tokens || {};
   const working = t.duration - t.by.wait_user;
@@ -855,6 +857,7 @@ function sessionPage() {
 <section class="request-card" aria-label="Recorded user request"><div class="request-icon">${icon('target')}</div><div class="request-copy"><div id="firstMessage">${firstMessage()}</div>${sessionSummary()}</div><div class="recorded-state"><div id="lastRecorded">${lastState()}</div></div>${rolloutPath()}</section>
 <div class="metrics-body"><div id="sessionMetrics">${metricsHTML()}</div>
 <section class="card" aria-labelledby="siTitle"><div class="card-head"><div><h2 id="siTitle">${esc(INSIGHT_TEXT.sessionCard.title)}</h2><p>${esc(INSIGHT_TEXT.sessionCard.subtitle)}</p></div><span class="scope">${esc(INSIGHT_TEXT.page.title)}</span></div><div id="sessionInsights" class="session-insights"><p class="muted-note">${esc(INSIGHT_TEXT.states.loading)}</p></div></section>${lifecycleRingHTML(m)}</div>
+${contextHTML(m)}
 <section class="card timeline-card" aria-labelledby="timelineTitle"><div class="card-head"><div><h2 id="timelineTitle">Session timeline</h2><p><span id="totalOps">${m.totals.ops}</span> operations · ${m.groups.length} retry groups · <span id="laneCount">${m.lanes.length - 1} sub-agent lanes</span> · ${m.totals.user_messages} user messages${m.totals.failed_ops ? ` · <span title="failed steps: tests, builds, releases, infra, edits and scripts with a non-zero exit">${m.totals.failed_ops} failed</span>` : ''}${m.totals.query_misses ? ` · <span title="reads, searches, listings and probes that answered with a non-zero exit; recorded as failed by the harness, not counted as failures">${m.totals.query_misses} query misses</span>` : ''}</p></div><div class="actions"><button class="btn ghost" data-action="fit" title="Show the entire session">${icon('expand', true)}Fit all</button><button class="btn ghost ${state.follow ? 'active' : ''}" data-action="follow" id="followBtn" aria-pressed="${state.follow}">${icon('latest', true)}Follow latest</button></div></div>
 <div class="overview-section"><div class="overview-heading"><strong id="overviewDuration">${fmt(m.ended - m.started)} overview · ${MAIN_THREAD}${m.lanes.length > 1 ? ' · sub-agent activity' : ''} · errors below · SDLC stages at the foot</strong><span>Drag to select a window · handles resize it</span><span class="mono" id="overviewRange"></span></div><div id="overview" class="overview" aria-label="Session overview. Drag to select a time window."><svg id="overviewSvg" aria-hidden="true"></svg><div class="brush-shade" id="shadeLeft"></div><div class="brush-shade" id="shadeRight"></div><div class="brush" id="brush"><div class="brush-handle left" id="brushStart" data-handle="start" tabindex="0" role="slider" aria-label="Visible window start" aria-valuemin="0" aria-valuemax="100"></div><div class="brush-handle right" id="brushEnd" data-handle="end" tabindex="0" role="slider" aria-label="Visible window end" aria-valuemin="0" aria-valuemax="100"></div></div></div><div class="overview-lc" id="overviewLc" aria-label="SDLC stage over time"></div><div class="overview-axis" id="overviewAxis"></div><div class="legend legend-phases" id="legend"><div class="legend-caption"><b>Activity</b>the fill of a lane</div><div class="legend-group">${activityLegend}</div><div class="legend-caption"><b>Lifecycle stage</b>the band above each lane, the strip under the overview</div><div class="legend-pipeline" id="legendLifecycle">${pipelineLegend}</div></div></div>
 <div class="timeline-toolbar"><div class="zoom-group"><div class="zoom-presets" aria-label="Visible time window">${[[0, 'All'], [86400000, '24h'], [21600000, '6h'], [3600000, '1h'], [900000, '15m'], [300000, '5m']].map(([n, l]) => `<button data-action="preset" data-span="${n}">${l}</button>`).join('')}</div><div class="zoom-step" aria-label="Zoom controls"><button data-action="zoom" data-dir="-1" aria-label="Zoom out">−</button><span class="zoom-caption" id="zoomCaption"></span><button data-action="zoom" data-dir="1" aria-label="Zoom in">+</button></div></div><div class="toolbar-right"><label><input id="showGroups" type="checkbox" ${state.groups ? 'checked' : ''}>Retry groups</label><button class="btn small ghost" data-action="expand-all">Expand all lanes</button><button class="btn small ghost" data-action="collapse-all">Collapse</button></div></div>
@@ -1174,7 +1177,8 @@ function renderTimeline() {
       const c = agentY.get(l.id);
       if (!mk || !c || mk.t < state.a || mk.t > state.b) continue;
       const xx = x(mk.t), line = (y1, y2) => `<line x1="${xx}" y1="${y1}" x2="${xx}" y2="${y2}" stroke="#86d0b9" stroke-width="1" stroke-dasharray="2 3" opacity=".7"/>`;
-      const pa = agentY.get(l.parent), ph = headY.get(l.parent);
+      const pa = agentY.get(mk.lane || l.parent);
+      const ph = headY.get(mk.lane || l.parent);
       if (pa) htmlA += line(pa.y + pa.h - 6, c.y + 6);
       else if (ph) { html += line(ph.y + ph.h - 6, H - 4); htmlA += line(0, c.y + 6); }
     }

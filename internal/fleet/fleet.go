@@ -536,6 +536,10 @@ func (m *member) wantStale(rows []model.SessionSummary) {
 		}
 	}
 	for _, r := range rows {
+		if r.Live {
+			delete(m.want, r.ID)
+			continue
+		}
 		if m.snap.Facts[r.ID] != r.Updated {
 			if _, queued := m.want[r.ID]; !queued {
 				m.want[r.ID] = 0
